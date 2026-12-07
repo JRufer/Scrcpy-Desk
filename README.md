@@ -67,6 +67,25 @@ the audio option off.
 If `adb` or `scrcpy` are not on your `PATH`, point to them with the `ADB` and `SCRCPY`
 environment variables, for example `SCRCPY=/opt/scrcpy/scrcpy scrcpy-desk`.
 
+## Download
+
+Every change merged into `main` is built and published on the
+[Releases page](https://github.com/JRufer/Scrcpy-Desk/releases) as version
+`MAJOR.MINOR.N`, where `N` is the number of commits on `main`. Each release has:
+
+- `scrcpy-desk-<version>-x86_64.AppImage`: run it directly (`chmod +x` it first).
+- `scrcpy-desk_<version>_amd64.deb`: `sudo apt install ./scrcpy-desk_<version>_amd64.deb`
+  adds it to your app menu.
+- `scrcpy-desk-<version>-linux-x86_64.tar.gz`: unpack it and run `./install.sh` to install
+  into `~/.local` with a menu entry.
+
+They run on x86_64 Linux with glibc 2.35 or newer (Ubuntu 22.04+, Debian 12+, Fedora 36+).
+You still need `adb` and `scrcpy` installed as described above.
+
+To build the same packages yourself: `packaging/build-release.sh <version>` (set
+`SKIP_APPIMAGE=1`, or `APPIMAGETOOL` to an
+[appimagetool](https://github.com/AppImage/appimagetool) binary).
+
 ## Building
 
 1. Install Rust (1.95 or newer) with [rustup](https://rustup.rs):
