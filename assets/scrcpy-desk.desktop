@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Scrcpy Desk
+Comment=Show and hear your Android phone on this computer
+Exec=scrcpy-desk
+Icon=scrcpy-desk
+Terminal=false
+Categories=Utility;
+StartupWMClass=scrcpy-desk

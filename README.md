@@ -100,6 +100,16 @@ environment variables, for example `SCRCPY=/opt/scrcpy/scrcpy scrcpy-desk`.
    cargo install --path .
    ```
 
+4. Optional: add Scrcpy Desk to your app menu with its icon:
+
+   ```bash
+   install -Dm644 assets/icon-512.png ~/.local/share/icons/hicolor/512x512/apps/scrcpy-desk.png
+   install -Dm644 assets/scrcpy-desk.desktop ~/.local/share/applications/scrcpy-desk.desktop
+   ```
+
+   The launcher runs `scrcpy-desk`, so do `cargo install --path .` first (or edit `Exec=`
+   in the `.desktop` file to point at the binary).
+
 Run the tests with `cargo test`.
 
 ## Using it
@@ -128,3 +138,4 @@ Run the tests with `cargo test`.
 - `src/main.rs`: the window (egui / eframe)
 - `src/adb.rs`: `adb` wrappers (list devices, pair, connect, go wireless)
 - `src/scrcpy.rs`: starts and stops scrcpy and collects its log
+- `assets/`: app icon (built into the binary as the window icon) and the `.desktop` launcher
