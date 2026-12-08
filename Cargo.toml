@@ -8,6 +8,8 @@ license = "MIT"
 
 [dependencies]
 eframe = { version = "0.38", default-features = false, features = ["default_fonts", "glow", "wayland", "x11"] }
+ksni = { version = "0.3.8", default-features = false, features = ["blocking", "async-io"] }
+winit = { version = "0.30", default-features = false, features = ["x11"] }
 qrcode = { version = "0.15", default-features = false, features = ["std"] }
 
 [profile.release]
