@@ -95,6 +95,20 @@ Every change merged into `main` is built and published on the
 They run on x86_64 Linux with glibc 2.35 or newer (Ubuntu 22.04+, Debian 12+, Fedora 36+).
 You still need `adb` and `scrcpy` installed as described above.
 
+### Updating
+
+Press **Check for updates** at the top of the window. Scrcpy Desk asks GitHub for the
+latest release and, if it's newer, shows what changed and an **Update and restart**
+button. It downloads the file that matches how you installed it, checks it against the
+SHA-256 checksum GitHub publishes, installs it and restarts:
+
+- AppImage: the AppImage file is replaced in place (it keeps its name and location).
+- `.deb`: the new package is installed with `apt-get`; your desktop asks for your password.
+- Tarball (`install.sh`): the binary in `~/.local/bin` is replaced.
+
+Nothing is sent anywhere until you press the button. A build from source (`cargo run`)
+only links to the release page.
+
 To build the same packages yourself: `packaging/build-release.sh <version>` (set
 `SKIP_APPIMAGE=1`, or `APPIMAGETOOL` to an
 [appimagetool](https://github.com/AppImage/appimagetool) binary).
@@ -182,4 +196,5 @@ Run the tests with `cargo test`.
 - `src/wireless.rs`: the Wireless tab (QR pairing, discovered phones, manual steps and help)
 - `src/scrcpy.rs`: starts and stops scrcpy and collects its log
 - `src/tray.rs`: the system tray icon and its menu
+- `src/update.rs`: checks GitHub Releases for a newer version and installs it
 - `assets/`: app icon (built into the binary as the window icon) and the `.desktop` launcher

@@ -4,10 +4,12 @@
 mod adb;
 mod scrcpy;
 mod tray;
+mod update;
 mod wireless;
 
 use std::collections::HashSet;
 use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use eframe::egui;
@@ -50,6 +52,19 @@ enum Msg {
     },
     Devices(Result<Vec<adb::Device>, String>),
     Action(Result<String, String>),
+    UpdateChecked(Result<update::CheckResult, String>),
+    UpdateInstalled(Result<std::path::PathBuf, String>),
+}
+
+/// Where "Check for updates" has got to.
+enum UpdateState {
+    Idle,
+    Checking,
+    UpToDate,
+    Available(Box<update::Update>),
+    Installing(Box<update::Update>, Arc<update::Progress>),
+    Failed(String),
+    Restarting,
 }
 
 #[derive(PartialEq, Clone, Copy)]
@@ -93,6 +108,8 @@ struct App {
     known_usb: HashSet<String>,
     /// A newly plugged-in phone to mirror as soon as it's ready (e.g. after "Allow").
     auto_mirror: Option<String>,
+
+    update: UpdateState,
 }
 
 impl App {
@@ -132,6 +149,7 @@ impl App {
             minimized_seen: false,
             known_usb: HashSet::new(),
             auto_mirror: None,
+            update: UpdateState::Idle,
         };
         app.spawn(|| Msg::Tools {
             adb: adb::version(),
@@ -223,8 +241,48 @@ impl App {
                     }
                     self.refresh_devices();
                 }
+                Msg::UpdateChecked(result) => {
+                    self.update = match result {
+                        Ok(update::CheckResult::UpToDate) => UpdateState::UpToDate,
+                        Ok(update::CheckResult::Available(u)) => UpdateState::Available(u),
+                        Err(e) => UpdateState::Failed(e),
+                    };
+                }
+                Msg::UpdateInstalled(result) => match result {
+                    Ok(path) => match update::relaunch_after_exit(&path) {
+                        Ok(()) => {
+                            self.update = UpdateState::Restarting;
+                            if let Some(mut s) = self.session.take() {
+                                s.stop();
+                            }
+                            self.ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                        }
+                        Err(e) => self.update = UpdateState::Failed(e),
+                    },
+                    Err(e) => self.update = UpdateState::Failed(e),
+                },
             }
         }
+    }
+
+    fn check_for_updates(&mut self) {
+        self.update = UpdateState::Checking;
+        self.spawn(|| Msg::UpdateChecked(update::check()));
+    }
+
+    fn install_update(&mut self, u: Box<update::Update>) {
+        let progress = Arc::new(update::Progress::default());
+        let job = (u.clone(), progress.clone());
+        self.update = UpdateState::Installing(u, progress);
+        // Repaint while downloading so the progress bar moves.
+        let ctx = self.ctx.clone();
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            let (u, progress) = job;
+            let result = update::install(&u, progress);
+            let _ = tx.send(Msg::UpdateInstalled(result));
+            ctx.request_repaint();
+        });
     }
 
     fn handle_tray(&mut self) {
@@ -334,6 +392,7 @@ impl App {
     fn header_ui(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             ui.heading("Scrcpy Desk");
+            ui.weak(update::CURRENT);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let hint = if self.tray.is_some() {
                     "Hide to the system tray. Double-click the tray icon to come back, \
@@ -344,6 +403,26 @@ impl App {
                 };
                 if down_arrow_button(ui).on_hover_text(hint).clicked() {
                     self.hide_window();
+                }
+                let busy = matches!(
+                    self.update,
+                    UpdateState::Checking | UpdateState::Installing(..) | UpdateState::Restarting
+                );
+                if ui
+                    .add_enabled(!busy, egui::Button::new("Check for updates"))
+                    .on_hover_text("Ask GitHub whether a newer release is out")
+                    .clicked()
+                {
+                    self.check_for_updates();
+                }
+                match self.update {
+                    UpdateState::Checking => {
+                        ui.spinner();
+                    }
+                    UpdateState::UpToDate => {
+                        ui.colored_label(egui::Color32::from_rgb(60, 170, 90), "Up to date");
+                    }
+                    _ => {}
                 }
             });
         });
@@ -565,6 +644,91 @@ impl App {
     }
 }
 
+impl App {
+    fn updates_ui(&mut self, ui: &mut egui::Ui) {
+        let mut action = None;
+        match &self.update {
+            UpdateState::Available(u) => {
+                ui.group(|ui| {
+                    ui.strong(format!("Version {} is available", u.version));
+                    if !u.notes.is_empty() {
+                        egui::CollapsingHeader::new("What's new")
+                            .default_open(true)
+                            .show(ui, |ui| {
+                                egui::ScrollArea::vertical()
+                                    .id_salt("update_notes")
+                                    .max_height(110.0)
+                                    .show(ui, |ui| ui.label(&u.notes));
+                            });
+                    }
+                    if let Some(why) = &u.unsupported {
+                        ui.colored_label(ui.visuals().warn_fg_color, why);
+                    }
+                    ui.horizontal(|ui| {
+                        if u.unsupported.is_none() {
+                            let mut hint = format!(
+                                "Download {} and restart Scrcpy Desk",
+                                u.asset.as_ref().map(|a| a.name.as_str()).unwrap_or("it")
+                            );
+                            if matches!(u.kind, update::InstallKind::Deb(_)) {
+                                hint.push_str(
+                                    ". You'll be asked for your password to install the package.",
+                                );
+                            }
+                            if self.session.is_some() {
+                                hint.push_str(". Mirroring will stop.");
+                            }
+                            if ui
+                                .button("Update and restart")
+                                .on_hover_text(hint)
+                                .clicked()
+                            {
+                                action = Some(UpdateAction::Install(u.clone()));
+                            }
+                        }
+                        if ui.button("Release page").clicked() {
+                            update::open_url(&u.release_url);
+                        }
+                    });
+                });
+            }
+            UpdateState::Installing(u, progress) => {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label(format!("Updating to {}…", u.version));
+                });
+                let bar = match progress.fraction() {
+                    Some(f) if f < 1.0 => egui::ProgressBar::new(f).show_percentage(),
+                    _ if matches!(u.kind, update::InstallKind::Deb(_)) => {
+                        egui::ProgressBar::new(1.0).text("Installing the package…")
+                    }
+                    _ => egui::ProgressBar::new(1.0).text("Installing…"),
+                };
+                ui.add(bar);
+                ui.ctx().request_repaint_after(Duration::from_millis(100));
+            }
+            UpdateState::Failed(e) => {
+                ui.colored_label(ui.visuals().error_fg_color, e);
+                if ui.small_button("Open the release page").clicked() {
+                    update::open_url(update::RELEASES_PAGE);
+                }
+            }
+            UpdateState::Restarting => {
+                ui.label("Updated. Restarting…");
+            }
+            _ => {}
+        }
+        match action {
+            Some(UpdateAction::Install(u)) => self.install_update(u),
+            None => {}
+        }
+    }
+}
+
+enum UpdateAction {
+    Install(Box<update::Update>),
+}
+
 impl eframe::App for App {
     // Runs every frame, and keeps running while the window is hidden in the tray.
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
@@ -595,6 +759,7 @@ impl eframe::App for App {
         egui::CentralPanel::default().show(ui, |ui| {
             egui::ScrollArea::vertical().show(ui, |ui| {
                 self.header_ui(ui);
+                self.updates_ui(ui);
                 self.tools_ui(ui);
                 ui.separator();
                 ui.heading("Connect your Android device");
