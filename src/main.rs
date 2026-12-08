@@ -4,6 +4,7 @@
 mod adb;
 mod scrcpy;
 mod tray;
+mod wireless;
 
 use std::collections::HashSet;
 use std::sync::mpsc::{channel, Receiver, Sender};
@@ -66,9 +67,7 @@ struct App {
     scrcpy_status: Option<Result<String, String>>,
 
     tab: Tab,
-    pair_addr: String,
-    pair_code: String,
-    connect_addr: String,
+    wireless: wireless::Wireless,
 
     devices: Vec<adb::Device>,
     selected: Option<String>,
@@ -110,15 +109,13 @@ impl App {
             }
         };
         let app = Self {
-            ctx,
+            ctx: ctx.clone(),
             tx,
             rx,
             adb_status: None,
             scrcpy_status: None,
             tab: Tab::Usb,
-            pair_addr: String::new(),
-            pair_code: String::new(),
-            connect_addr: String::new(),
+            wireless: wireless::Wireless::new(ctx.clone()),
             devices: Vec::new(),
             selected: None,
             refreshing: false,
@@ -410,62 +407,9 @@ impl App {
     }
 
     fn wireless_ui(&mut self, ui: &mut egui::Ui) {
-        ui.label(
-            "Android 11 and newer: keep the phone on the same Wi-Fi as this computer, \
-             then open Developer options › Wireless debugging and turn it on.",
-        );
-        ui.add_space(4.0);
-        ui.label(egui::RichText::new("Step 1 · Pair (only needed the first time)").strong());
-        ui.label("Tap \"Pair device with pairing code\" and type what the phone shows:");
-        egui::Grid::new("pair").num_columns(2).show(ui, |ui| {
-            ui.label("IP address & port");
-            ui.add(egui::TextEdit::singleline(&mut self.pair_addr).hint_text("192.168.1.20:37123"));
-            ui.end_row();
-            ui.label("Pairing code");
-            ui.add(egui::TextEdit::singleline(&mut self.pair_code).hint_text("123456"));
-            ui.end_row();
-        });
-        let can_pair =
-            !self.busy && !self.pair_addr.trim().is_empty() && !self.pair_code.trim().is_empty();
-        if ui
-            .add_enabled(can_pair, egui::Button::new("Pair"))
-            .clicked()
-        {
-            let addr = self.pair_addr.trim().to_string();
-            let code = self.pair_code.trim().to_string();
-            // The connect port is the one on the main Wireless debugging screen, not the
-            // pairing port, so prefill only the IP.
-            if self.connect_addr.trim().is_empty() {
-                if let Some((ip, _)) = addr.rsplit_once(':') {
-                    self.connect_addr = format!("{ip}:");
-                }
-            }
-            self.run_action("Pairing", move || adb::pair(&addr, &code));
+        if let Some(req) = self.wireless.ui(ui, self.busy, &self.devices) {
+            self.run_action(req.what, req.job);
         }
-
-        ui.add_space(8.0);
-        ui.label(egui::RichText::new("Step 2 · Connect").strong());
-        ui.label("Type the \"IP address & port\" shown on the Wireless debugging screen:");
-        ui.horizontal(|ui| {
-            let edit = ui.add(
-                egui::TextEdit::singleline(&mut self.connect_addr).hint_text("192.168.1.20:41234"),
-            );
-            let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            let can_connect = !self.busy && !self.connect_addr.trim().is_empty();
-            if (ui
-                .add_enabled(can_connect, egui::Button::new("Connect"))
-                .clicked()
-                || enter)
-                && can_connect
-            {
-                let addr = self.connect_addr.trim().to_string();
-                self.run_action("Connecting", move || adb::connect(&addr));
-            }
-        });
-        ui.add_space(4.0);
-        ui.small(
-            "Older phones: connect with USB first, then press \"Go wireless\" next to it in the list.",
-        );
     }
 
     fn devices_ui(&mut self, ui: &mut egui::Ui) {
