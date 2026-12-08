@@ -23,6 +23,11 @@ scrcpy for you.
 - **Start mirroring** opens the phone's screen in a scrcpy window with audio. A few
   simple options: play audio, keep the phone awake, turn the phone's screen off, and
   maximum resolution. **Stop** closes it, and the scrcpy log is shown if something fails.
+- **Hide to tray:** the down-arrow button at the top right tucks the window into the
+  system tray. Double-click (or click) the tray icon, or pick *Show Scrcpy Desk* from
+  its menu, to bring it back. While it's in the tray, plugging a phone in over USB
+  brings the window back and starts mirroring that phone (after you tap "Allow" on
+  the phone, if it asks).
 
 ## Requirements
 
@@ -148,6 +153,12 @@ Run the tests with `cargo test`.
   your user can access USB devices (on most distros installing `adb`/`android-tools`
   adds the udev rules; you may need to log out and back in).
 - **No sound**: audio needs Android 11+ and scrcpy 2.0+. Check the scrcpy log in the app.
+- **No tray icon**: the tray uses the freedesktop StatusNotifierItem standard. KDE,
+  Xfce, Cinnamon, Ubuntu's GNOME and most others show it; stock GNOME needs the
+  *AppIndicator and KStatusNotifierItem Support* extension. Without a tray, the
+  down-arrow button minimizes the window instead, and plugging in a phone still brings
+  it back. To be able to hide the window, Scrcpy Desk runs through X11 (XWayland) on
+  Wayland desktops.
 - **Wireless connect fails**: the phone and computer must be on the same network, and
   the port in *Step 2* is the one on the main *Wireless debugging* screen, not the
   pairing port (it changes each time Wireless debugging is turned on).
@@ -157,4 +168,5 @@ Run the tests with `cargo test`.
 - `src/main.rs`: the window (egui / eframe)
 - `src/adb.rs`: `adb` wrappers (list devices, pair, connect, go wireless)
 - `src/scrcpy.rs`: starts and stops scrcpy and collects its log
+- `src/tray.rs`: the system tray icon and its menu
 - `assets/`: app icon (built into the binary as the window icon) and the `.desktop` launcher

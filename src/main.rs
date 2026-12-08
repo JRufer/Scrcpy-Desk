@@ -3,7 +3,9 @@
 
 mod adb;
 mod scrcpy;
+mod tray;
 
+use std::collections::HashSet;
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::time::{Duration, Instant};
 
@@ -22,6 +24,14 @@ fn main() -> eframe::Result {
                 eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png"))
                     .expect("bundled icon is a valid PNG"),
             ),
+        // Hiding a window (for the tray) and bringing it back is not possible on
+        // Wayland, so use X11 (XWayland on Wayland desktops) whenever it's there.
+        event_loop_builder: Some(Box::new(|builder| {
+            if std::env::var_os("DISPLAY").is_some() {
+                use winit::platform::x11::EventLoopBuilderExtX11;
+                builder.with_x11();
+            }
+        })),
         ..Default::default()
     };
     eframe::run_native(
@@ -72,11 +82,33 @@ struct App {
     options: scrcpy::Options,
     session: Option<scrcpy::Session>,
     last_log: Vec<String>,
+
+    /// `None` when the desktop has no tray; then "hide" minimizes instead.
+    tray: Option<tray::Handle>,
+    tray_rx: Receiver<tray::Event>,
+    /// The window is hidden in the tray (or minimized, without a tray).
+    hidden: bool,
+    /// Without a tray: the window manager has actually minimized the window.
+    minimized_seen: bool,
+    /// USB devices that were already plugged in, so only new ones open the window.
+    known_usb: HashSet<String>,
+    /// A newly plugged-in phone to mirror as soon as it's ready (e.g. after "Allow").
+    auto_mirror: Option<String>,
 }
 
 impl App {
     fn new(ctx: egui::Context) -> Self {
         let (tx, rx) = channel();
+        let (tray_tx, tray_rx) = channel();
+        let tray = match tray::spawn(tray_tx, ctx.clone()) {
+            Ok(handle) => Some(handle),
+            Err(e) => {
+                eprintln!(
+                    "scrcpy-desk: no system tray ({e}); the hide button will minimize instead"
+                );
+                None
+            }
+        };
         let app = Self {
             ctx,
             tx,
@@ -97,6 +129,12 @@ impl App {
             options: scrcpy::Options::default(),
             session: None,
             last_log: Vec::new(),
+            tray,
+            tray_rx,
+            hidden: false,
+            minimized_seen: false,
+            known_usb: HashSet::new(),
+            auto_mirror: None,
         };
         app.spawn(|| Msg::Tools {
             adb: adb::version(),
@@ -175,6 +213,7 @@ impl App {
                                     .find(|d| d.is_ready())
                                     .map(|d| d.serial.clone());
                             }
+                            self.watch_usb();
                         }
                         Err(e) => self.set_status(e, true),
                     }
@@ -188,6 +227,70 @@ impl App {
                     self.refresh_devices();
                 }
             }
+        }
+    }
+
+    fn handle_tray(&mut self) {
+        while let Ok(event) = self.tray_rx.try_recv() {
+            match event {
+                tray::Event::Show => self.show_window(),
+                tray::Event::Quit => self.ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+            }
+        }
+    }
+
+    /// The down-arrow button: tuck the window away until it's needed.
+    fn hide_window(&mut self) {
+        self.known_usb = usb_serials(&self.devices);
+        self.auto_mirror = None;
+        self.hidden = true;
+        self.minimized_seen = false;
+        if self.tray.is_some() {
+            self.ctx
+                .send_viewport_cmd(egui::ViewportCommand::Visible(false));
+        } else {
+            self.ctx
+                .send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+        }
+    }
+
+    fn show_window(&mut self) {
+        self.hidden = false;
+        self.ctx
+            .send_viewport_cmd(egui::ViewportCommand::Visible(true));
+        self.ctx
+            .send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+        self.ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+    }
+
+    /// While hidden, a phone plugged in over USB brings the window back and
+    /// starts mirroring it.
+    fn watch_usb(&mut self) {
+        if self.hidden {
+            if let Some(serial) = newly_plugged(&self.known_usb, &self.devices) {
+                self.show_window();
+                self.auto_mirror = Some(serial);
+            }
+            self.known_usb = usb_serials(&self.devices);
+        }
+        let Some(serial) = self.auto_mirror.clone() else {
+            return;
+        };
+        let Some(device) = self.devices.iter().find(|d| d.serial == serial) else {
+            self.auto_mirror = None; // unplugged again
+            return;
+        };
+        if self.session.is_some() {
+            self.auto_mirror = None;
+        } else if device.is_ready() && self.tools_ok() {
+            self.auto_mirror = None;
+            self.selected = Some(serial);
+            self.start_mirroring();
+        } else if device.state == "unauthorized" {
+            self.set_status(
+                "Phone plugged in. Tap \"Allow\" on its USB debugging prompt to start mirroring.",
+                false,
+            );
         }
     }
 
@@ -230,6 +333,24 @@ impl App {
     }
 
     // ---------------------------------------------------------------- UI
+
+    fn header_ui(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            ui.heading("Scrcpy Desk");
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let hint = if self.tray.is_some() {
+                    "Hide to the system tray. Double-click the tray icon to come back, \
+                     or plug in a phone over USB to start mirroring it."
+                } else {
+                    "Minimize. Plug in a phone over USB to bring the window back and start \
+                     mirroring it. (No system tray was found on this desktop.)"
+                };
+                if down_arrow_button(ui).on_hover_text(hint).clicked() {
+                    self.hide_window();
+                }
+            });
+        });
+    }
 
     fn tools_ui(&mut self, ui: &mut egui::Ui) {
         let row = |ui: &mut egui::Ui, name: &str, status: &Option<Result<String, String>>| {
@@ -501,9 +622,21 @@ impl App {
 }
 
 impl eframe::App for App {
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    // Runs every frame, and keeps running while the window is hidden in the tray.
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.handle_tray();
         self.handle_messages();
         self.check_session();
+        // Without a tray we only minimize, so the user can bring the window back
+        // from the taskbar themselves. Wait until the minimize has really happened,
+        // so the frames right after pressing the button don't count.
+        if self.hidden && self.tray.is_none() {
+            match ctx.input(|i| i.viewport().minimized) {
+                Some(true) => self.minimized_seen = true,
+                Some(false) if self.minimized_seen => self.hidden = false,
+                _ => {}
+            }
+        }
         if self
             .last_refresh
             .is_none_or(|t| t.elapsed() >= AUTO_REFRESH)
@@ -511,11 +644,13 @@ impl eframe::App for App {
             self.refresh_devices();
         }
         // Keep polling for newly plugged devices and for scrcpy exiting.
-        ui.ctx().request_repaint_after(Duration::from_millis(500));
+        ctx.request_repaint_after(Duration::from_millis(500));
+    }
 
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         egui::CentralPanel::default().show(ui, |ui| {
             egui::ScrollArea::vertical().show(ui, |ui| {
-                ui.heading("Scrcpy Desk");
+                self.header_ui(ui);
                 self.tools_ui(ui);
                 ui.separator();
                 ui.heading("Connect your Android device");
@@ -528,5 +663,72 @@ impl eframe::App for App {
                 self.status_ui(ui);
             });
         });
+    }
+}
+
+fn usb_serials(devices: &[adb::Device]) -> HashSet<String> {
+    devices
+        .iter()
+        .filter(|d| !d.is_wireless())
+        .map(|d| d.serial.clone())
+        .collect()
+}
+
+/// The first USB device that wasn't in `known`.
+fn newly_plugged(known: &HashSet<String>, devices: &[adb::Device]) -> Option<String> {
+    devices
+        .iter()
+        .find(|d| !d.is_wireless() && !known.contains(&d.serial))
+        .map(|d| d.serial.clone())
+}
+
+/// A small button with a down arrow drawn on it (the default fonts have no
+/// arrow glyph that renders everywhere).
+fn down_arrow_button(ui: &mut egui::Ui) -> egui::Response {
+    let size = egui::vec2(28.0, 28.0);
+    let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
+    if ui.is_rect_visible(rect) {
+        let visuals = ui.style().interact(&response);
+        let rect = rect.expand(visuals.expansion);
+        ui.painter().rect(
+            rect,
+            visuals.corner_radius,
+            visuals.weak_bg_fill,
+            visuals.bg_stroke,
+            egui::StrokeKind::Inside,
+        );
+        let c = rect.center();
+        let stroke = egui::Stroke::new(2.0, visuals.fg_stroke.color);
+        let p = |x: f32, y: f32| c + egui::vec2(x, y);
+        ui.painter()
+            .line_segment([p(0.0, -7.0), p(0.0, 6.0)], stroke);
+        ui.painter()
+            .line(vec![p(-5.0, 1.0), p(0.0, 6.0), p(5.0, 1.0)], stroke);
+    }
+    response
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn dev(serial: &str, state: &str) -> adb::Device {
+        adb::Device {
+            serial: serial.into(),
+            state: state.into(),
+            model: None,
+        }
+    }
+
+    #[test]
+    fn spots_newly_plugged_usb_devices() {
+        let known: HashSet<String> = ["OLD".to_string()].into();
+        // Already-known phones and Wi-Fi connections don't count.
+        let devices = [dev("OLD", "device"), dev("192.168.1.5:5555", "device")];
+        assert_eq!(newly_plugged(&known, &devices), None);
+        // A new USB phone counts even before it's authorized.
+        let devices = [dev("OLD", "device"), dev("NEW", "unauthorized")];
+        assert_eq!(newly_plugged(&known, &devices).as_deref(), Some("NEW"));
+        assert_eq!(usb_serials(&devices).len(), 2);
     }
 }
