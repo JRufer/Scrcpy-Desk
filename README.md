@@ -16,10 +16,18 @@ scrcpy for you.
 - **USB:** shows the steps to turn on USB debugging and lists the phone as soon as it is
   plugged in (the list refreshes every few seconds). It tells you when the phone is
   waiting for you to tap "Allow".
-- **Wireless (Android 11+):** pair with the code from *Wireless debugging*
-  (`adb pair`), then connect with the IP address and port (`adb connect`).
-- **Wireless (older phones):** plug in once by USB and press **Go wireless**. That runs
-  `adb tcpip 5555` and connects over Wi-Fi so you can unplug the cable.
+- **Wireless, QR code (Android 11+):** press **Show QR code** and scan it from the phone's
+  *Developer options › Wireless debugging › Pair device with QR code*. The app finds the
+  phone on the network (mDNS), pairs and connects by itself. Nothing to type.
+- **Wireless, found on your network:** phones with *Wireless debugging* on are listed
+  automatically with a **Connect** button. A phone showing *Pair device with pairing code*
+  is listed too, so you only type the 6-digit code.
+- **Wireless, from USB (any Android version):** plug in once and press **Switch to Wi-Fi**
+  (or **Go wireless** in the device list). That runs `adb tcpip 5555` and connects over
+  Wi-Fi so you can unplug the cable.
+- **Wireless, by hand:** type the pairing address and code, then the connect address. The
+  Wireless tab has step-by-step help for turning on Developer options and finding the
+  IP address, port and pairing code on the phone.
 - **Start mirroring** opens the phone's screen in a scrcpy window with audio. A few
   simple options: play audio, keep the phone awake, turn the phone's screen off, and
   maximum resolution. **Stop** closes it, and the scrcpy log is shown if something fails.
@@ -148,6 +156,10 @@ Run the tests with `cargo test`.
   your user can access USB devices (on most distros installing `adb`/`android-tools`
   adds the udev rules; you may need to log out and back in).
 - **No sound**: audio needs Android 11+ and scrcpy 2.0+. Check the scrcpy log in the app.
+- **No QR code / nothing found on the network**: QR pairing and discovery use adb's
+  mDNS support (`adb mdns check`), which needs Android platform-tools 31 or newer. Some
+  distro adb builds lack it; the manual steps still work. Guest and office Wi-Fi often
+  block mDNS between devices.
 - **Wireless connect fails**: the phone and computer must be on the same network, and
   the port in *Step 2* is the one on the main *Wireless debugging* screen, not the
   pairing port (it changes each time Wireless debugging is turned on).
@@ -155,6 +167,7 @@ Run the tests with `cargo test`.
 ## Project layout
 
 - `src/main.rs`: the window (egui / eframe)
-- `src/adb.rs`: `adb` wrappers (list devices, pair, connect, go wireless)
+- `src/adb.rs`: `adb` wrappers (list devices, pair, connect, mDNS discovery, go wireless)
+- `src/wireless.rs`: the Wireless tab (QR pairing, discovered phones, manual steps and help)
 - `src/scrcpy.rs`: starts and stops scrcpy and collects its log
 - `assets/`: app icon (built into the binary as the window icon) and the `.desktop` launcher
